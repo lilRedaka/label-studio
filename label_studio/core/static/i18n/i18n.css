@@ -1,0 +1,76 @@
+/* Non-invasive Label Studio i18n language switcher styles */
+
+.ls-i18n-switcher {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-block-size: 32px;
+  min-inline-size: 56px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--color-neutral-border, #d9d9d9);
+  background-color: var(--color-neutral-background, #ffffff);
+  color: var(--color-neutral-content, #1f1f1f);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+  box-sizing: border-box;
+}
+
+.ls-i18n-switcher:hover {
+  background-color: var(--color-neutral-surface-hover, rgba(0, 0, 0, 0.05));
+  border-color: var(--color-neutral-border-bold, #bfbfbf);
+}
+
+.ls-i18n-switcher:focus-visible {
+  outline: 2px solid var(--color-primary-border, #1890ff);
+  outline-offset: 2px;
+}
+
+.ls-i18n-switcher__icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--color-neutral-content-subtler, #6b7280);
+}
+
+/* Docked cleanly inside the top menubar next to the hotkeys button */
+.ls-i18n-switcher--docked {
+  margin-inline-start: 8px;
+}
+
+/* Fallback floating pill on standalone pages (login, signup, error pages) */
+.ls-i18n-switcher--floating {
+  position: fixed;
+  top: 14px;
+  right: 16px;
+  z-index: 10050;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+[data-color-scheme="dark"] .ls-i18n-switcher {
+  border-color: var(--color-neutral-border, #3f3f46);
+  background-color: var(--color-neutral-surface, #1f1f23);
+  color: var(--color-neutral-content, #f4f4f5);
+}
+
+[data-color-scheme="dark"] .ls-i18n-switcher:hover {
+  background-color: var(--color-neutral-surface-hover, #2d2d33);
+}
+
+[data-color-scheme="dark"] .ls-i18n-switcher__icon {
+  color: var(--color-neutral-content-subtler, #a1a1aa);
+}
+
+@media (pointer: coarse) {
+  .ls-i18n-switcher {
+    min-block-size: 36px;
+    padding: 6px 12px;
+  }
+}

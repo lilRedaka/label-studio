@@ -1,0 +1,9 @@
+{% load static %}
+{# Non-invasive i18n injection — loaded via a single include line in base.html & simple.html to keep upstream merges conflict-free #}
+<link rel="stylesheet" href="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/i18n.css' %}"/>
+<script nonce="{{ request.csp_nonce }}" src="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/locales/zh-CN.common.js' %}"></script>
+<script nonce="{{ request.csp_nonce }}" src="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/locales/zh-CN.project.js' %}"></script>
+<script nonce="{{ request.csp_nonce }}" src="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/locales/zh-CN.datamanager.js' %}"></script>
+<script nonce="{{ request.csp_nonce }}" src="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/locales/zh-CN.editor.js' %}"></script>
+<script nonce="{{ request.csp_nonce }}" src="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/locales/zh-CN.patterns.js' %}"></script>
+<script nonce="{{ request.csp_nonce }}" src="{{ org_origin|default:settings.HOSTNAME|default:'' }}{% static 'i18n/i18n-runtime.js' %}"></script>
