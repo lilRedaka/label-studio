@@ -2,6 +2,10 @@
 # Lightweight overlay image: layers non-invasive zh-CN i18n directly onto an official
 # prebuilt Label Studio image. Requires ZERO GitHub, PyPI, or Bun rebuild access.
 #
+# Automatically detects the active `label_studio` package path (whether installed in
+# /label-studio/label_studio or .venv/lib/python*/site-packages/label_studio) and
+# fails loudly if templates cannot be patched.
+#
 # Build:
 #   docker build -f Dockerfile.i18n -t label-studio:zh .
 #   docker build -f Dockerfile.i18n --build-arg BASE_IMAGE=heartexlabs/label-studio:1.23.0 -t label-studio:zh .
@@ -11,19 +15,115 @@ FROM ${BASE_IMAGE}
 
 USER 0
 
-COPY --chown=1001:0 label_studio/templates/i18n /label-studio/label_studio/templates/i18n
-COPY --chown=1001:0 label_studio/core/static/i18n /label-studio/label_studio/core/static/i18n
-COPY --chown=1001:0 label_studio/core/static/i18n /label-studio/label_studio/core/static_build/i18n
+COPY label_studio/templates/i18n /tmp/ls-i18n/templates/i18n
+COPY label_studio/core/static/i18n /tmp/ls-i18n/static/i18n
 
-# Inject the single include hook into the base image's own templates (safe across versions)
-RUN for f in /label-studio/label_studio/templates/base.html /label-studio/label_studio/templates/simple.html; do \
-      if [ -f "$f" ] && ! grep -q "i18n/inject.html" "$f"; then \
-        sed -i "s|</body>|{% include 'i18n/inject.html' %}\n</body>|" "$f"; \
-      fi; \
-    done && \
-    chown -R 1001:0 \
-      /label-studio/label_studio/templates \
-      /label-studio/label_studio/core/static/i18n \
-      /label-studio/label_studio/core/static_build/i18n
+RUN python3 - <<'PY'
+import os
+import pathlib
+import re
+import shutil
+import sys
+
+src_tpl = pathlib.Path("/tmp/ls-i18n/templates/i18n")
+src_static = pathlib.Path("/tmp/ls-i18n/static/i18n")
+
+# Discover every label_studio root (runtime site-packages AND /label-studio/label_studio)
+roots = set()
+try:
+    import label_studio
+    roots.add(pathlib.Path(label_studio.__file__).resolve().parent)
+except Exception as exc:
+    print(f"[i18n] Warning: import label_studio failed ({exc}); scanning filesystem", file=sys.stderr)
+
+for candidate in [
+    pathlib.Path("/label-studio/label_studio"),
+]:
+    if candidate.is_dir():
+        roots.add(candidate.resolve())
+
+# Also scan site-packages / dist-packages in case a separate virtualenv is used
+for base in [pathlib.Path("/label-studio/.venv"), pathlib.Path("/usr/local"), pathlib.Path("/usr")]:
+    if base.is_dir():
+        for match in base.glob("lib/python*/site-packages/label_studio"):
+            if match.is_dir():
+                roots.add(match.resolve())
+        for match in base.glob("lib/python*/dist-packages/label_studio"):
+            if match.is_dir():
+                roots.add(match.resolve())
+
+if not roots:
+    sys.exit("[i18n] ERROR: Could not locate any label_studio package directory in base image!")
+
+include_tag = "{% include 'i18n/inject.html' %}"
+patched_templates = []
+installed_static = []
+
+for root in sorted(roots):
+    tpl_dir = root / "templates"
+    if tpl_dir.is_dir():
+        dst_tpl = tpl_dir / "i18n"
+        shutil.copytree(src_tpl, dst_tpl, dirs_exist_ok=True)
+        for name in ("base.html", "simple.html"):
+            target = tpl_dir / name
+            if not target.is_file():
+                continue
+            html = target.read_text(encoding="utf-8")
+            if "i18n/inject.html" not in html:
+                new_html, count = re.subn(
+                    r"(</body>)",
+                    f"{include_tag}\n\\1",
+                    html,
+                    count=1,
+                    flags=re.IGNORECASE,
+                )
+                if count == 0:
+                    sys.exit(f"[i18n] ERROR: </body> tag not found in {target}")
+                target.write_text(new_html, encoding="utf-8")
+            patched_templates.append(str(target))
+
+    core_dir = root / "core"
+    if core_dir.is_dir():
+        for sub in ("static", "static_build"):
+            dst_dir = core_dir / sub / "i18n"
+            dst_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(src_static, dst_dir, dirs_exist_ok=True)
+            installed_static.append(str(dst_dir))
+
+# Always mirror static_build for nginx default.conf (/label-studio/label_studio/core/static_build/)
+nginx_static = pathlib.Path("/label-studio/label_studio/core/static_build/i18n")
+if nginx_static.parent.is_dir() and str(nginx_static) not in installed_static:
+    shutil.copytree(src_static, nginx_static, dirs_exist_ok=True)
+    installed_static.append(str(nginx_static))
+
+if not patched_templates:
+    sys.exit(f"[i18n] ERROR: No base.html/simple.html found under discovered roots: {sorted(map(str, roots))}")
+
+# Preserve 1001:0 ownership only on files/dirs we touched (keeps overlay layer tiny)
+for p_str in patched_templates + installed_static + [str(r / "templates" / "i18n") for r in roots if (r / "templates" / "i18n").is_dir()]:
+    p = pathlib.Path(p_str)
+    try:
+        if p.is_file():
+            os.chown(p, 1001, 0)
+        elif p.is_dir():
+            for dirpath, dirnames, filenames in os.walk(p):
+                os.chown(dirpath, 1001, 0)
+                for fn in filenames:
+                    os.chown(os.path.join(dirpath, fn), 1001, 0)
+    except OSError:
+        pass
+
+shutil.rmtree("/tmp/ls-i18n", ignore_errors=True)
+
+print("[i18n] Discovered label_studio roots:")
+for r in sorted(roots):
+    print(f"  - {r}")
+print("[i18n] Patched templates:")
+for t in patched_templates:
+    print(f"  - {t}")
+print("[i18n] Installed static i18n assets:")
+for s in installed_static:
+    print(f"  - {s}")
+PY
 
 USER 1001
