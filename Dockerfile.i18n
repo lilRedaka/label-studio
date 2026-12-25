@@ -2,9 +2,9 @@
 # Lightweight overlay image: layers non-invasive zh-CN i18n directly onto an official
 # prebuilt Label Studio image. Requires ZERO GitHub, PyPI, or Bun rebuild access.
 #
-# Automatically detects the active `label_studio` package path (whether installed in
-# /label-studio/label_studio or .venv/lib/python*/site-packages/label_studio) and
-# fails loudly if templates cannot be patched.
+# Automatically detects active `label_studio` package paths, patches base.html / simple.html,
+# installs static assets, and generates Django ManifestStaticFilesStorage hashed copies
+# (`<name>.<md5[:12]><ext>`) + updates `staticfiles.json` so `/static/i18n/...` serves 200 OK.
 #
 # Build:
 #   docker build -f Dockerfile.i18n -t label-studio:zh .
@@ -19,6 +19,8 @@ COPY label_studio/templates/i18n /tmp/ls-i18n/templates/i18n
 COPY label_studio/core/static/i18n /tmp/ls-i18n/static/i18n
 
 RUN python3 - <<'PY'
+import hashlib
+import json
 import os
 import pathlib
 import re
@@ -36,13 +38,10 @@ try:
 except Exception as exc:
     print(f"[i18n] Warning: import label_studio failed ({exc}); scanning filesystem", file=sys.stderr)
 
-for candidate in [
-    pathlib.Path("/label-studio/label_studio"),
-]:
+for candidate in [pathlib.Path("/label-studio/label_studio")]:
     if candidate.is_dir():
         roots.add(candidate.resolve())
 
-# Also scan site-packages / dist-packages in case a separate virtualenv is used
 for base in [pathlib.Path("/label-studio/.venv"), pathlib.Path("/usr/local"), pathlib.Path("/usr")]:
     if base.is_dir():
         for match in base.glob("lib/python*/site-packages/label_studio"):
@@ -58,12 +57,51 @@ if not roots:
 include_tag = "{% include 'i18n/inject.html' %}"
 patched_templates = []
 installed_static = []
+touched_paths = []
+
+
+def install_hashed_static(static_build_root: pathlib.Path) -> list[str]:
+    """Copy i18n assets into static_build/i18n, emit Django MD5 hashed copies, and update staticfiles.json."""
+    dst_i18n = static_build_root / "i18n"
+    dst_i18n.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src_static, dst_i18n, dirs_exist_ok=True)
+    touched_paths.append(dst_i18n)
+
+    manifest_entries = {}
+    for file_path in sorted(dst_i18n.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel_posix = file_path.relative_to(static_build_root).as_posix()
+        # Skip already-hashed filenames if re-run
+        if re.search(r"\.[0-9a-f]{12}\.[^./]+$", file_path.name):
+            continue
+        digest = hashlib.md5(file_path.read_bytes()).hexdigest()[:12]
+        hashed_name = f"{file_path.stem}.{digest}{file_path.suffix}"
+        hashed_path = file_path.with_name(hashed_name)
+        shutil.copy2(file_path, hashed_path)
+        rel_hashed = hashed_path.relative_to(static_build_root).as_posix()
+        manifest_entries[rel_posix] = rel_hashed
+
+    manifest_file = static_build_root / "staticfiles.json"
+    if manifest_file.is_file():
+        try:
+            data = json.loads(manifest_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("paths"), dict):
+                data["paths"].update(manifest_entries)
+                manifest_file.write_text(json.dumps(data), encoding="utf-8")
+                touched_paths.append(manifest_file)
+        except Exception as exc:
+            print(f"[i18n] Warning: could not update {manifest_file}: {exc}", file=sys.stderr)
+
+    return sorted(manifest_entries.values())
+
 
 for root in sorted(roots):
     tpl_dir = root / "templates"
     if tpl_dir.is_dir():
         dst_tpl = tpl_dir / "i18n"
         shutil.copytree(src_tpl, dst_tpl, dirs_exist_ok=True)
+        touched_paths.append(dst_tpl)
         for name in ("base.html", "simple.html"):
             target = tpl_dir / name
             if not target.is_file():
@@ -81,32 +119,36 @@ for root in sorted(roots):
                     sys.exit(f"[i18n] ERROR: </body> tag not found in {target}")
                 target.write_text(new_html, encoding="utf-8")
             patched_templates.append(str(target))
+            touched_paths.append(target)
 
     core_dir = root / "core"
     if core_dir.is_dir():
-        for sub in ("static", "static_build"):
-            dst_dir = core_dir / sub / "i18n"
-            dst_dir.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(src_static, dst_dir, dirs_exist_ok=True)
-            installed_static.append(str(dst_dir))
+        dst_raw = core_dir / "static" / "i18n"
+        dst_raw.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src_static, dst_raw, dirs_exist_ok=True)
+        touched_paths.append(dst_raw)
+        installed_static.append(str(dst_raw))
 
-# Always mirror static_build for nginx default.conf (/label-studio/label_studio/core/static_build/)
-nginx_static = pathlib.Path("/label-studio/label_studio/core/static_build/i18n")
-if nginx_static.parent.is_dir() and str(nginx_static) not in installed_static:
-    shutil.copytree(src_static, nginx_static, dirs_exist_ok=True)
-    installed_static.append(str(nginx_static))
+        sb_root = core_dir / "static_build"
+        hashed_list = install_hashed_static(sb_root)
+        installed_static.append(f"{sb_root / 'i18n'} ({len(hashed_list)} hashed assets)")
+
+# Ensure nginx default.conf static_build path is populated too
+nginx_sb = pathlib.Path("/label-studio/label_studio/core/static_build")
+if nginx_sb.is_dir() and not any(str(nginx_sb / "i18n") in s for s in installed_static):
+    hashed_list = install_hashed_static(nginx_sb)
+    installed_static.append(f"{nginx_sb / 'i18n'} ({len(hashed_list)} hashed assets)")
 
 if not patched_templates:
     sys.exit(f"[i18n] ERROR: No base.html/simple.html found under discovered roots: {sorted(map(str, roots))}")
 
 # Preserve 1001:0 ownership only on files/dirs we touched (keeps overlay layer tiny)
-for p_str in patched_templates + installed_static + [str(r / "templates" / "i18n") for r in roots if (r / "templates" / "i18n").is_dir()]:
-    p = pathlib.Path(p_str)
+for p in touched_paths:
     try:
         if p.is_file():
             os.chown(p, 1001, 0)
         elif p.is_dir():
-            for dirpath, dirnames, filenames in os.walk(p):
+            for dirpath, _dirnames, filenames in os.walk(p):
                 os.chown(dirpath, 1001, 0)
                 for fn in filenames:
                     os.chown(os.path.join(dirpath, fn), 1001, 0)
