@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+# Lightweight overlay image: layers non-invasive zh-CN i18n directly onto an official
+# prebuilt Label Studio image. Requires ZERO GitHub, PyPI, or Bun rebuild access.
+#
+# Build:
+#   docker build -f Dockerfile.i18n -t label-studio:zh .
+#   docker build -f Dockerfile.i18n --build-arg BASE_IMAGE=heartexlabs/label-studio:1.23.0 -t label-studio:zh .
+
+ARG BASE_IMAGE=heartexlabs/label-studio:latest
+FROM ${BASE_IMAGE}
+
+USER 0
+
+COPY --chown=1001:0 label_studio/templates/i18n /label-studio/label_studio/templates/i18n
+COPY --chown=1001:0 label_studio/core/static/i18n /label-studio/label_studio/core/static/i18n
+COPY --chown=1001:0 label_studio/core/static/i18n /label-studio/label_studio/core/static_build/i18n
+
+# Inject the single include hook into the base image's own templates (safe across versions)
+RUN for f in /label-studio/label_studio/templates/base.html /label-studio/label_studio/templates/simple.html; do \
+      if [ -f "$f" ] && ! grep -q "i18n/inject.html" "$f"; then \
+        sed -i "s|</body>|{% include 'i18n/inject.html' %}\n</body>|" "$f"; \
+      fi; \
+    done && \
+    chown -R 1001:0 \
+      /label-studio/label_studio/templates \
+      /label-studio/label_studio/core/static/i18n \
+      /label-studio/label_studio/core/static_build/i18n
+
+USER 1001
